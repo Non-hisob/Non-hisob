@@ -1,0 +1,128 @@
+name: Daily Non Hisob Telegram Report
+
+on:
+  schedule:
+    # 14:00 UTC = 20:00 (UTC+6). Boshqa vaqt kerak bo'lsa soatni o'zgartiring.
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+
+jobs:
+  send-report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send daily summary & JSON backup to Telegram
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_USER_UID: ${{ secrets.FIREBASE_USER_UID }}
+          FIREBASE_ID_TOKEN: ${{ secrets.FIREBASE_ID_TOKEN }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request, urllib.parse
+          from datetime import datetime, timezone, timedelta
+
+          tz_plus6 = timezone(timedelta(hours=6))
+          now_local = datetime.now(tz_plus6)
+          today_str = now_local.strftime("%Y-%m-%d")
+
+          tg_token = os.environ.get("TG_BOT_TOKEN", "").strip()
+          tg_chat_id = os.environ.get("TG_CHAT_ID", "").strip()
+          project_id = os.environ.get("FIREBASE_PROJECT_ID", "non-hisob-f5f7a").strip()
+          uid = os.environ.get("FIREBASE_USER_UID", "").strip()
+          id_token = os.environ.get("FIREBASE_ID_TOKEN", "").strip()
+
+          if not tg_token or not tg_chat_id:
+              raise SystemExit("Missing TG_BOT_TOKEN or TG_CHAT_ID")
+
+          def tg_send_msg(text):
+              url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+              data = urllib.parse.urlencode({"chat_id": tg_chat_id, "text": text}).encode()
+              req = urllib.request.Request(url, data=data)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  resp.read()
+
+          def tg_send_doc(filename, content_bytes, mime_type, caption):
+              boundary = "----NonHisobBoundary7MA4YWxkTrZu0gW"
+              body = bytearray()
+              body.extend(f"--{boundary}\r\n".encode())
+              body.extend(f'Content-Disposition: form-data; name="chat_id"\r\n\r\n{tg_chat_id}\r\n'.encode())
+              body.extend(f"--{boundary}\r\n".encode())
+              body.extend(f'Content-Disposition: form-data; name="caption"\r\n\r\n{caption}\r\n'.encode())
+              body.extend(f"--{boundary}\r\n".encode())
+              body.extend(f'Content-Disposition: form-data; name="document"; filename="{filename}"\r\n'.encode())
+              body.extend(f"Content-Type: {mime_type}\r\n\r\n".encode())
+              body.extend(content_bytes)
+              body.extend(f"\r\n--{boundary}--\r\n".encode())
+
+              url = f"https://api.telegram.org/bot{tg_token}/sendDocument"
+              req = urllib.request.Request(
+                  url,
+                  data=bytes(body),
+                  headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
+              )
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  resp.read()
+
+          db_data = None
+          if project_id and uid:
+              fs_url = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/(default)/documents/users/{uid}"
+              headers = {}
+              if id_token:
+                  headers["Authorization"] = f"Bearer {id_token}"
+              try:
+                  req = urllib.request.Request(fs_url, headers=headers)
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      doc = json.loads(resp.read().decode("utf-8"))
+                      payload_str = doc.get("fields", {}).get("payload", {}).get("stringValue")
+                      if payload_str:
+                          db_data = json.loads(payload_str)
+              except Exception as e:
+                  print("Firestore read note:", e)
+
+          if not db_data:
+              tg_send_msg(
+                  f"NON HISOB ({today_str})\n"
+                  f"Server avto-yuborish ishladi, lekin Firestore ma'lumotini o'qish uchun "
+                  f"FIREBASE_USER_UID / ruxsat sozlamasini tekshiring."
+              )
+              raise SystemExit(0)
+
+          sales = [x for x in db_data.get("sales", []) if x.get("date") == today_str]
+          payments = [x for x in db_data.get("payments", []) if x.get("date") == today_str]
+          expenses = [x for x in db_data.get("expenses", []) if x.get("date") == today_str]
+          dad_pays = [x for x in db_data.get("dadPayments", []) if x.get("date") == today_str]
+
+          qty_sum = sum(float(x.get("qty") or 0) for x in sales)
+          rev_sum = sum(float(x.get("total") or 0) for x in sales)
+          cash_in = sum(float(x.get("total") or 0) for x in sales if x.get("type") == "cash") + sum(
+              float(x.get("amount") or 0) for x in payments if x.get("type") == "cash"
+          )
+          bank_in = sum(float(x.get("total") or 0) for x in sales if x.get("type") == "bank") + sum(
+              float(x.get("amount") or 0) for x in payments if x.get("type") == "bank"
+          )
+          exp_sum = sum(float(x.get("amount") or 0) for x in expenses)
+          dad_sum = sum(float(x.get("amount") or 0) for x in dad_pays)
+
+          summary = (
+              f"NON HISOB - KUNLIK HISOBOT ({today_str})\n"
+              f"----------------------------------------\n"
+              f"Berilgan non: {int(qty_sum)} dona\n"
+              f"Jami savdo: {int(rev_sum):,} so'm\n"
+              f"Naqd tushum: {int(cash_in):,} so'm\n"
+              f"MBank tushum: {int(bank_in):,} so'm\n"
+              f"Kundlik xarajat: {int(exp_sum):,} so'm\n"
+              f"Dadaga berilgan: {int(dad_sum):,} so'm"
+          ).replace(",", " ")
+
+          tg_send_msg(summary)
+
+          json_bytes = json.dumps(db_data, ensure_ascii=False, indent=2).encode("utf-8")
+          tg_send_doc(
+              f"non-hisob-nusxa-{today_str}.json",
+              json_bytes,
+              "application/json",
+              f"Avtomatik JSON zaxira nusxa ({today_str})"
+          )
+          EOF
+          
