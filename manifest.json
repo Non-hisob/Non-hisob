@@ -1,0 +1,24 @@
+{
+  "name": "НОН ҲИСОБ — Савдо ва Қарз",
+  "short_name": "НОН ҲИСОБ",
+  "description": "Нонвойхона ва дўконлар савдо, қарз, масаллиқ, расход ва фойда ҳисоби",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#122e26",
+  "theme_color": "#142f2a",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
